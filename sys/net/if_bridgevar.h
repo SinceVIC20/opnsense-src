@@ -380,9 +380,17 @@ typedef void (*bridge_l2flow_hook_t)(struct ifnet *bridge_ifp,
     struct mbuf *m, struct ifnet *src_if, struct ifnet *dst_if);
 typedef int (*bridge_fdb_can_expire_hook_t)(const uint8_t *mac,
     struct ifnet *bridge_ifp);
+/*
+ * A learned address moved to another member port.  Called from
+ * bridge_rtupdate() in the network epoch, without the bridge locks;
+ * must not sleep.
+ */
+typedef void (*bridge_fdb_move_hook_t)(struct ifnet *bridge_ifp,
+    const uint8_t *mac, struct ifnet *old_if, struct ifnet *new_if);
 
 extern	bridge_l2flow_hook_t bridge_l2flow_hook;
 extern	bridge_fdb_can_expire_hook_t bridge_fdb_can_expire_hook;
+extern	bridge_fdb_move_hook_t bridge_fdb_move_hook;
 
 #endif /* _KERNEL */
 

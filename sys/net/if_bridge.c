@@ -317,6 +317,7 @@ VNET_DEFINE_STATIC(uma_zone_t, bridge_rtnode_zone);
 /* L2 flow offload hooks (set by auto_bridge.ko) */
 bridge_l2flow_hook_t bridge_l2flow_hook;
 bridge_fdb_can_expire_hook_t bridge_fdb_can_expire_hook;
+bridge_fdb_move_hook_t bridge_fdb_move_hook;
 
 static int	bridge_clone_create(struct if_clone *, char *, size_t,
 		    struct ifc_data *, struct ifnet **);
@@ -3505,6 +3506,11 @@ bridge_rtupdate(struct bridge_softc *sc, const uint8_t *dst,
 		brt->brt_dst = bif;
 		brt->brt_dst->bif_addrcnt++;
 		BRIDGE_RT_UNLOCK(sc);
+
+		/* L2 offload: flows for this address left by the old port. */
+		if (bridge_fdb_move_hook != NULL)
+			bridge_fdb_move_hook(sc->sc_ifp, brt->brt_addr,
+			    obif->bif_ifp, bif->bif_ifp);
 
 		if (V_log_mac_flap &&
 		    ppsratecheck(&V_log_last, &V_log_count, V_log_interval)) {
