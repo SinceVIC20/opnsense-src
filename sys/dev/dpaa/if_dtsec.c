@@ -441,7 +441,12 @@ dtsec_setup_multicast(struct dtsec_softc *sc)
 	    true, false);
 	if_foreach_llmaddr(sc->sc_ifnet, dtsec_hash_maddr, sc);
 #else
-	struct memac_regs *regs = rman_get_virtual(sc->sc_mem);
+	/*
+	 * The same register base the ncsw MAC got in dtsec_fm_mac_init().
+	 * rman_get_virtual() is NULL for this resource on the mEMAC.
+	 */
+	struct memac_regs *regs =
+	    (struct memac_regs *)rman_get_bushandle(sc->sc_mem);
 	int i;
 
 	/*
