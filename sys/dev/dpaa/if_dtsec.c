@@ -64,6 +64,8 @@
 #include <contrib/ncsw/inc/Peripherals/fm_vsp_ext.h>
 #if (DPAA_VERSION < 11)
 #include <contrib/ncsw/inc/flib/fsl_fman_dtsec.h>
+#else
+#include <contrib/ncsw/inc/flib/fsl_fman_memac.h>
 #endif
 
 #include <contrib/ncsw/inc/xx_ext.h>
@@ -388,6 +390,7 @@ dtsec_set_mtu(struct dtsec_softc *sc, unsigned int mtu)
 	return (0);
 }
 
+#if (DPAA_VERSION < 11)
 static u_int
 dtsec_hash_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
 {
@@ -397,6 +400,28 @@ dtsec_hash_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
 
 	return (1);
 }
+#else
+/*
+ * mEMAC multicast hash bucket: bit k is the parity of address byte k
+ * (the same value as GetMacAddrHashCode() in ncsw memac.c).  Written
+ * straight to HASHTABLE_CTRL, not through FM_MAC_AddHashMacAddr(),
+ * which allocates a list entry on every call and never frees the entry.
+ */
+static u_int
+dtsec_memac_hash_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
+{
+	struct memac_regs *regs = arg;
+	const uint8_t *addr = (const uint8_t *)LLADDR(sdl);
+	uint32_t bucket = 0;
+	int k;
+
+	for (k = 0; k < ETHER_ADDR_LEN; k++)
+		bucket |= (uint32_t)__builtin_parity(addr[k]) << k;
+	fman_memac_set_hash_table_entry(regs, bucket);
+
+	return (1);
+}
+#endif
 
 static void
 dtsec_setup_multicast(struct dtsec_softc *sc)
@@ -414,12 +439,36 @@ dtsec_setup_multicast(struct dtsec_softc *sc)
 
 	fman_dtsec_reset_filter_table(rman_get_virtual(sc->sc_mem),
 	    true, false);
-#else
-	/* mEMAC: no hash reset API — SetPromiscuous(false) clears filter */
-	FM_MAC_SetPromiscuous(sc->sc_mach, false);
-#endif
-
 	if_foreach_llmaddr(sc->sc_ifnet, dtsec_hash_maddr, sc);
+#else
+	struct memac_regs *regs = rman_get_virtual(sc->sc_mem);
+	int i;
+
+	/*
+	 * mEMAC: COMMAND_CONFIG[PROMIS_EN] follows IFF_PROMISC.  A bridge
+	 * member or tcpdump sets the flag through ifpromisc(), which calls
+	 * SIOCSIFFLAGS and lands here.  Without PROMIS_EN the MAC drops
+	 * every unicast frame not sent to the port's own address, so a
+	 * bridge passes traffic only on the member whose MAC the bridge uses.
+	 */
+	FM_MAC_SetPromiscuous(sc->sc_mach,
+	    (if_getflags(sc->sc_ifnet) & IFF_PROMISC) != 0);
+
+	/*
+	 * Rebuild the 64-bucket multicast hash from scratch, so a group
+	 * that was left stops matching.  Called on SIOCSIFFLAGS and on
+	 * SIOCADDMULTI/SIOCDELMULTI while running.  IFF_ALLMULTI
+	 * (multicast routing: igmpproxy, pimd) opens every bucket; the
+	 * mEMAC has no separate "all multicast" switch.
+	 */
+	fman_memac_reset_filter_table(regs);
+	if (if_getflags(sc->sc_ifnet) & IFF_ALLMULTI) {
+		for (i = 0; i < HASH_TABLE_SIZE; i++)
+			fman_memac_set_hash_table_entry(regs, i);
+		return;
+	}
+	if_foreach_llmaddr(sc->sc_ifnet, dtsec_memac_hash_maddr, regs);
+#endif
 }
 
 static void	dtsec_if_tick(void *arg);
@@ -524,6 +573,19 @@ dtsec_if_ioctl(if_t ifp, u_long command, caddr_t data)
 		else
 			error = dtsec_if_disable_locked(sc);
 
+		DTSEC_UNLOCK(sc);
+		break;
+
+	case SIOCADDMULTI:
+	case SIOCDELMULTI:
+		/*
+		 * A group joined or left while the port runs (IPv6
+		 * address, CARP, mDNS).  Not running: the next
+		 * SIOCSIFFLAGS up programs the table.
+		 */
+		DTSEC_LOCK(sc);
+		if (if_getdrvflags(ifp) & IFF_DRV_RUNNING)
+			dtsec_setup_multicast(sc);
 		DTSEC_UNLOCK(sc);
 		break;
 
