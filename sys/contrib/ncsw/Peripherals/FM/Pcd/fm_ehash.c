@@ -1352,12 +1352,16 @@ ipr_update_timestamp(void)
  * cdx_ehash_update_timestamp — Write current time to MURAM timestamp slot.
  *
  * Called from the CDX timer thread (via dpa_update_timestamp) on every
- * tick.  FMan microcode reads these slots and copies the raw value into
- * each hash entry's timestamp field on packet match (MURAM-to-MURAM).
+ * tick.  FMan microcode reads these slots and copies the bytes into each
+ * hash entry's timestamp field on packet match.
  *
- * NO byte-swap: Linux SDK's FM_PCD_UpdateExtTimeStamp does a raw store.
- * CDX software reads the timestamp back with the same raw access, so
- * both sides see the same byte pattern.
+ * Stored big-endian, like everything else that touches that field: CDX
+ * writes an entry's first timestamp with cpu_to_be32() and reads the value
+ * back with cpu_to_be32() in ExternalHashTableEntryGetStatsAndTS().  A raw
+ * (little-endian) store here made every entry's timestamp read back
+ * byte-swapped once the hardware had hit the entry, so a busy flow looked
+ * idle at the first timer check: L2 bridge flows were dropped from the
+ * hardware every 30 s, and routed flows with short timeouts the same.
  */
 void
 cdx_ehash_update_timestamp(uint32_t id, uint32_t value)
@@ -1365,7 +1369,7 @@ cdx_ehash_update_timestamp(uint32_t id, uint32_t value)
 
 	if (ehash_ts_virt == NULL || id >= MAX_EXT_TS_TIMERS)
 		return;
-	*(volatile uint32_t *)&ehash_ts_virt[id] = value;
+	*(volatile uint32_t *)&ehash_ts_virt[id] = htobe32(value);
 	__asm __volatile("dsb sy" ::: "memory");
 }
 
