@@ -906,10 +906,16 @@ ExternalHashTableDeleteKey(void *h_HashTbl, uint16_t index, void *tbl_entry)
 	lock = ehash_bucket_lock(info, index);
 	mtx_lock(lock);
 
-	/* Mark entry as invalid for microcode */
-	update_entry = SwapUint64(entry->hashentry.next_entry);
-	SET_INVALID_ENTRY_64BIT(update_entry);
-	entry->hashentry.next_entry = SwapUint64(update_entry);
+	/*
+	 * Do not mark the entry invalid.  Bit 63 of the chain word is bit 7
+	 * of the record's first byte, and the 210.10.1 lookup reads that bit
+	 * at a bucket head as "cumulative node": a lookup that reached the
+	 * record before the unlink below would walk the record as a node.
+	 * (VyOS ASK2 decoded the lookup: 0x80 node, 0x40 node invalid.)
+	 * Unlinking is enough: a lookup already on the record still reads
+	 * valid contents, and the record is freed only after the HC sync
+	 * below has confirmed no lookup is left on the record.
+	 */
 
 	if (entry->prev != NULL) {
 		/* Not at head — unlink from middle/end */
